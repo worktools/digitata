@@ -38,6 +38,9 @@ export interface PRSummary {
   labels: string[];
   checks: ChecksSummary;
   unresolvedThreads?: number;
+  headRefOid?: string;
+  mergeable?: string;
+  mergeStateStatus?: string;
   url: string;
 }
 

@@ -4,7 +4,7 @@
 // while a refresh runs; progress is shown only by the corner indicator.
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { PRSummary } from "../shared/types.ts";
+import type { PRDetail, PRSummary } from "../shared/types.ts";
 
 interface Entry {
   data: unknown;
@@ -43,6 +43,19 @@ export function peek<T>(key: string, persist = false): T | undefined {
     if (e) mem.set(key, e);
   }
   return e?.data as T | undefined;
+}
+
+export function cachedAt(key: string, persist = false): number | undefined {
+  let e = mem.get(key);
+  if (!e && persist) {
+    e = readPersisted(key);
+    if (e) mem.set(key, e);
+  }
+  return e?.at;
+}
+
+export function isInflight(key: string): boolean {
+  return inflight.has(key);
 }
 
 // ---- in-flight tracker -------------------------------------------------
@@ -211,7 +224,7 @@ export function syncUnresolvedCount(repo: string, num: number, unresolvedCount: 
   const summary = summaries.get(`${repo}#${num}`);
   if (summary) summary.unresolvedThreads = unresolvedCount;
   for (const [k, entry] of mem) {
-    if ((!k.startsWith("inbox3:") && !k.startsWith(`list:${repo}:`)) || !Array.isArray(entry.data)) continue;
+    if ((!k.startsWith("inbox4:") && !k.startsWith(`list2:${repo}:`)) || !Array.isArray(entry.data)) continue;
     let changed = false;
     const next = (entry.data as PRSummary[]).map((p) => {
       if ((p.repo ?? repo) !== repo || p.number !== num) return p;
@@ -220,6 +233,78 @@ export function syncUnresolvedCount(repo: string, num: number, unresolvedCount: 
     });
     if (!changed) continue;
     const updated = { data: next, at: Date.now() };
+    mem.set(k, updated);
+    writePersisted(k, updated);
+    emitCache(k);
+  }
+}
+
+/** Propagate freshly loaded PR detail status into cached sidebar lists without re-fetching lists. */
+export function syncPRSummary(repo: string, pr: PRDetail) {
+  const unresolvedThreads = pr.unresolvedThreads ?? (pr.reviewThreads ?? []).filter((t) => !t.isResolved).length;
+  const sKey = `${repo}#${pr.number}`;
+  const prevSummary = summaries.get(sKey);
+  if (prevSummary) {
+    summaries.set(sKey, {
+      ...prevSummary,
+      title: pr.title,
+      state: pr.state,
+      isDraft: pr.isDraft,
+      updatedAt: pr.updatedAt,
+      reviewDecision: pr.reviewDecision,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      changedFiles: pr.changedFiles,
+      checks: pr.checks,
+      mergeable: pr.mergeable,
+      mergeStateStatus: pr.mergeStateStatus,
+      headRefOid: pr.headRefOid,
+      unresolvedThreads,
+    });
+  }
+  const checksJson = JSON.stringify(pr.checks);
+  for (const [k, entry] of mem) {
+    if ((!k.startsWith("inbox4:") && !k.startsWith(`list2:${repo}:`)) || !Array.isArray(entry.data)) continue;
+    let changed = false;
+    const next = (entry.data as PRSummary[]).map((p) => {
+      if ((p.repo ?? repo) !== repo || p.number !== pr.number) return p;
+      if (
+        p.title === pr.title &&
+        p.state === pr.state &&
+        p.isDraft === pr.isDraft &&
+        p.updatedAt === pr.updatedAt &&
+        p.reviewDecision === pr.reviewDecision &&
+        p.additions === pr.additions &&
+        p.deletions === pr.deletions &&
+        p.changedFiles === pr.changedFiles &&
+        p.mergeable === pr.mergeable &&
+        p.mergeStateStatus === pr.mergeStateStatus &&
+        p.headRefOid === pr.headRefOid &&
+        p.unresolvedThreads === unresolvedThreads &&
+        JSON.stringify(p.checks) === checksJson
+      ) {
+        return p;
+      }
+      changed = true;
+      return {
+        ...p,
+        title: pr.title,
+        state: pr.state,
+        isDraft: pr.isDraft,
+        updatedAt: pr.updatedAt,
+        reviewDecision: pr.reviewDecision,
+        additions: pr.additions,
+        deletions: pr.deletions,
+        changedFiles: pr.changedFiles,
+        checks: pr.checks,
+        mergeable: pr.mergeable,
+        mergeStateStatus: pr.mergeStateStatus,
+        headRefOid: pr.headRefOid,
+        unresolvedThreads,
+      };
+    });
+    if (!changed) continue;
+    const updated = { data: next, at: entry.at };
     mem.set(k, updated);
     writePersisted(k, updated);
     emitCache(k);
@@ -283,11 +368,12 @@ export function useBusy(label: string) {
 // ---- resume: the tab comes back after being away for a while ----
 
 /** Away longer than this (ms) → refresh lists and the open PR when the page is visible again. */
-export const RESUME_AFTER_MS = 2 * 60_000;
+export const RESUME_AFTER_MS = 15_000;
 const resumeListeners = new Set<() => void>();
-let hiddenAt = document.visibilityState === "hidden" ? Date.now() : 0;
+let hiddenAt = typeof document !== "undefined" && document.visibilityState === "hidden" ? Date.now() : 0;
 
 function checkResume() {
+  if (typeof document === "undefined") return;
   if (document.visibilityState === "hidden") {
     hiddenAt ||= Date.now();
     return;
@@ -296,10 +382,12 @@ function checkResume() {
   hiddenAt = 0;
   if (away >= RESUME_AFTER_MS) resumeListeners.forEach((l) => l());
 }
-document.addEventListener("visibilitychange", checkResume);
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", checkResume);
 // Window switches without a visibility change (another app in front) count too.
-window.addEventListener("blur", () => (hiddenAt ||= Date.now()));
-window.addEventListener("focus", checkResume);
+if (typeof window !== "undefined") {
+  window.addEventListener("blur", () => (hiddenAt ||= Date.now()));
+  window.addEventListener("focus", checkResume);
+}
 
 export function onResume(l: () => void) {
   resumeListeners.add(l);

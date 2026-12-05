@@ -8,25 +8,30 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProgramDiffResult } from "../shared/types.ts";
 import { assertRepo } from "./gh.ts";
+import { githubRestText } from "./githubHttp.ts";
 import { changedCodes } from "./snapshot.ts";
 import { run, runOk } from "./run.ts";
 
 const CALCIT = process.env.DIGITATA_CALCIT ?? "calcit";
-const GH_CWD = tmpdir();
+const PD_CACHE_MAX = 80;
+const pdCache = new Map<string, ProgramDiffResult>();
+const inflightPd = new Map<string, Promise<ProgramDiffResult>>();
 
 /** Merge base of base..head, as `gh pr diff` uses (commits that landed on base later are not shown). */
 async function mergeBaseOf(repo: string, base: string, head: string): Promise<string> {
-  const out = await runOk("gh", ["api", `repos/${repo}/compare/${base}...${head}`, "--jq", ".merge_base_commit.sha"], { cwd: GH_CWD });
-  return out.trim() || base;
+  const r = await githubRestText(`repos/${repo}/compare/${base}...${head}`, "application/vnd.github+json");
+  if (r.status !== 200) throw new Error(`fetching merge-base for ${repo} failed (${r.status}): ${r.text.slice(0, 200)}`);
+  const data = JSON.parse(r.text) as { merge_base_commit?: { sha?: string } };
+  return data.merge_base_commit?.sha?.trim() || base;
 }
 
 /** Raw file content at a commit, or null when the file does not exist there. */
 async function fileAt(repo: string, sha: string, path: string): Promise<string | null> {
   const p = path.split("/").map(encodeURIComponent).join("/");
-  const r = await run("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${p}?ref=${sha}`], { cwd: GH_CWD, timeoutMs: 120_000 });
-  if (r.code === 0) return r.stdout;
-  if (/404|Not Found/i.test(r.stderr + r.stdout)) return null;
-  throw new Error(`fetching ${path}@${sha.slice(0, 8)} failed: ${r.stderr.trim()}`);
+  const r = await githubRestText(`repos/${repo}/contents/${p}?ref=${sha}`, "application/vnd.github.raw");
+  if (r.status === 200) return r.text;
+  if (r.status === 404) return null;
+  throw new Error(`fetching ${path}@${sha.slice(0, 8)} failed (${r.status}): ${r.text.slice(0, 200)}`);
 }
 
 // PR patches seen recently (`gh pr diff` output), keyed by repo#num@head. The
@@ -99,6 +104,31 @@ export async function programDiff(repo: string, num: number, path: string, baseS
   assertRepo(repo);
   if (!/^[0-9a-f]{40}$/.test(baseSha) || !/^[0-9a-f]{40}$/.test(headSha)) throw new Error("base/head must be full SHAs");
   if (path.startsWith("/") || path.split("/").includes("..")) throw new Error(`invalid path ${path}`);
+
+  const cacheKey = `${repo}:${path}:${baseSha}:${headSha}`;
+  const cached = pdCache.get(cacheKey);
+  if (cached) {
+    pdCache.delete(cacheKey);
+    pdCache.set(cacheKey, cached);
+    return cached;
+  }
+  const existing = inflightPd.get(cacheKey);
+  if (existing) return existing;
+
+  const job = computeProgramDiff(repo, num, path, baseSha, headSha)
+    .then((res) => {
+      if (res.ok) {
+        if (pdCache.size >= PD_CACHE_MAX) pdCache.delete(pdCache.keys().next().value!);
+        pdCache.set(cacheKey, res);
+      }
+      return res;
+    })
+    .finally(() => inflightPd.delete(cacheKey));
+  inflightPd.set(cacheKey, job);
+  return job;
+}
+
+async function computeProgramDiff(repo: string, num: number, path: string, baseSha: string, headSha: string): Promise<ProgramDiffResult> {
   const t0 = Date.now();
   const timings: Record<string, number> = {};
   const lap = (k: string) => (timings[k] = Date.now() - t0);
@@ -110,7 +140,17 @@ export async function programDiff(repo: string, num: number, path: string, baseS
   //    round trips, but faster when the PR's whole patch is large.
   const afterP = fileAt(repo, headSha, path);
   const key = `${repo}#${num}@${headSha}`;
-  if (!patches.has(key)) rememberPatch(repo, num, headSha, runOk("gh", ["pr", "diff", String(num), "-R", repo, "--color", "never"], { cwd: GH_CWD, timeoutMs: 180_000 }));
+  if (!patches.has(key)) {
+    rememberPatch(
+      repo,
+      num,
+      headSha,
+      githubRestText(`repos/${repo}/pulls/${num}`, "application/vnd.github.diff", 180_000).then((r) => {
+        if (r.status !== 200) throw new Error(`fetching diff for ${repo}#${num} failed (${r.status})`);
+        return r.text;
+      }),
+    );
+  }
   const viaPatch = (async () => {
     const [after, all] = await Promise.all([afterP, patches.get(key)!]);
     const patch = filePatch(all, path);

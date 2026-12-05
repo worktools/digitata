@@ -48,10 +48,23 @@ function testsOf(entry: Cirru | undefined): Cirru | undefined {
   });
 }
 
+function restoreSentinel(node: Cirru, sentinel: string): Cirru {
+  if (typeof node === "string") return node.includes(sentinel) ? node.replaceAll(sentinel, "\r") : node;
+  return node.map((child) => restoreSentinel(child, sentinel));
+}
+
+function parseCirru(text: string): Cirru[] {
+  const normalized = text.replace(/\r\n/g, "\n");
+  if (!normalized.includes("\r")) return pare(normalized);
+  let sentinel = "\uE000";
+  while (normalized.includes(sentinel)) sentinel += "\uE000";
+  return pare(normalized.replace(/\r/g, sentinel)).map((node) => restoreSentinel(node, sentinel));
+}
+
 /** Map of `ns/def` (and `ns/:ns` for the ns form) to its code and schema trees. */
 export function snapshotCodes(text: string): Map<string, Entry> {
   const out = new Map<string, Entry>();
-  const [root] = pare(text);
+  const [root] = parseCirru(text);
   // Top-level snapshot fields other than files (entries, configs, …) as `:config/<name>`.
   if (isList(root)) {
     for (const f of root.slice(1)) {
@@ -94,7 +107,8 @@ export function changedCodes(before: string, after: string): DefCode[] {
   try {
     a = snapshotCodes(before);
     b = snapshotCodes(after);
-  } catch {
+  } catch (e) {
+    console.warn("[digitata] snapshotCodes parse failed:", e instanceof Error ? e.message : e);
     return [];
   }
   const out: DefCode[] = [];

@@ -223,7 +223,9 @@ main { overflow: auto; min-width: 0; }
 .inbox-tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .pr-list .ready { display: flex; gap: 4px; align-items: center; font-size: 12px; white-space: nowrap; }
 .pr-list .ready input { width: auto; }
-.pr-list .count { font-size: 12px; padding: 0 12px 4px; }
+.pr-list .count { font-size: 12px; padding: 0 12px 4px; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; }
+.list-loading { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
+.pr-list .count .list-loading { margin-left: 8px; font-size: 12px; }
 .pr-list .row0 { font-size: 12px; color: var(--muted); }
 
 .stale { opacity: 0.6; transition: opacity 0.15s; }
