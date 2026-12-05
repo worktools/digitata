@@ -29,7 +29,8 @@ export const api = {
   listPRs: (repo: string, state: string, q: string) =>
     req<PRSummary[]>(`${base(repo)}?${new URLSearchParams({ state, q })}`),
   getPR: (repo: string, num: number) => req<PRDetail>(`${base(repo)}/${num}`),
-  getDiff: (repo: string, num: number) => req<string>(`${base(repo)}/${num}/diff`, undefined, "text"),
+  getDiff: (repo: string, num: number, head?: string) =>
+    req<string>(`${base(repo)}/${num}/diff${head ? `?${new URLSearchParams({ head })}` : ""}`, undefined, "text"),
   programDiff: (repo: string, num: number, path: string, baseSha: string, head: string) =>
     req<ProgramDiffResult>(`${base(repo)}/${num}/program-diff?${new URLSearchParams({ path, base: baseSha, head })}`),
   merge: (repo: string, num: number, body: MergeRequest) =>
@@ -56,12 +57,12 @@ export const api = {
 export const q = {
   viewer: () => ({ key: "viewer", fetch: api.viewer, opts: { label: "账号", persist: true, immutable: true } }),
   inbox: (filter: InboxFilter, query: string) => ({
-    key: `inbox3:${filter}:${query}`,
+    key: `inbox4:${filter}:${query}`,
     fetch: () => api.inbox(filter, query),
     opts: { label: "待合并列表", persist: true, keepPrevious: true },
   }),
   list: (repo: string, state: string, query: string) => ({
-    key: `list:${repo}:${state}:${query}`,
+    key: `list2:${repo}:${state}:${query}`,
     fetch: () => api.listPRs(repo, state, query),
     opts: { label: `${repo} PR 列表`, persist: true, keepPrevious: true },
   }),
@@ -70,13 +71,13 @@ export const q = {
     fetch: () => api.getPR(repo, num),
     opts: { label: `#${num} 详情`, persist: true },
   }),
-  diff: (repo: string, num: number) => ({
+  diff: (repo: string, num: number, head?: string) => ({
     key: `diff:${repo}#${num}`,
-    fetch: () => api.getDiff(repo, num),
+    fetch: () => api.getDiff(repo, num, head),
     opts: { label: `#${num} diff` },
   }),
   programDiff: (repo: string, num: number, path: string, baseSha: string, head: string) => ({
-    key: `pd7:${repo}:${path}:${baseSha}:${head}`,
+    key: `pd8:${repo}:${path}:${baseSha}:${head}`,
     fetch: () => api.programDiff(repo, num, path, baseSha, head),
     opts: { label: programDiffLabel(path), persist: true, immutable: true },
   }),

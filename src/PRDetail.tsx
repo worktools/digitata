@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PRSummary } from "../shared/types.ts";
 import { prefetchProgramDiffs, q as Q } from "./api.ts";
-import { mergeKey, onMergeDone, onResume, summaryOf, useCached } from "./store.ts";
+import { detailPollDelayMs, hasVolatileStatus } from "./prefetch.ts";
+import { cachedAt, mergeKey, onMergeDone, onResume, summaryOf, syncPRSummary, useCached } from "./store.ts";
 import { FileDiff, isNoise, rendererFor } from "./diff/FileDiff.tsx";
 import { parsePatch } from "./diff/parse.ts";
 import { FileIndex } from "./FileIndex.tsx";
@@ -16,18 +17,63 @@ export function PRDetail({ repo, num }: { repo: string; num: number }) {
   const [commentFileFilter, setCommentFileFilter] = useState<string | null>(null);
   const [focusFile, setFocusFile] = useState<string | null>(null);
   const qp = Q.pr(repo, num);
-  const qd = Q.diff(repo, num);
   const detail = useCached(qp.key, qp.fetch, qp.opts);
-  const diff = useCached(qd.key, qd.fetch, qd.opts);
   const pr = detail.data;
+  // Until the full detail arrives, the row seen in the list gives an instant header.
+  const head: PRSummary | undefined = pr ?? summaryOf(repo, num);
+  const qd = Q.diff(repo, num, head?.headRefOid);
+  const diff = useCached(qd.key, qd.fetch, qd.opts);
   // Kick off program diffs as soon as the SHAs are known, not when the file renders.
   useEffect(() => {
     if (pr) prefetchProgramDiffs(repo, pr);
   }, [pr?.headRefOid, pr?.baseRefOid]);
+  useEffect(() => {
+    if (pr) syncPRSummary(repo, pr);
+  }, [repo, pr]);
+  const lastHeadRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!pr?.headRefOid) return;
+    if (lastHeadRef.current && lastHeadRef.current !== pr.headRefOid) diff.refresh();
+    lastHeadRef.current = pr.headRefOid;
+  }, [pr?.headRefOid]);
+
+  const pollDelay = !detail.loading ? detailPollDelayMs(pr) : null;
+  const detailRef = useRef({ pr, loading: detail.loading, refresh: detail.refresh, key: qp.key, persist: qp.opts.persist });
+  detailRef.current = { pr, loading: detail.loading, refresh: detail.refresh, key: qp.key, persist: qp.opts.persist };
+  useEffect(() => {
+    if (pollDelay === null) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (document.visibilityState !== "visible") return;
+      timer = window.setTimeout(() => {
+        if (document.visibilityState === "visible" && !detailRef.current.loading) detailRef.current.refresh();
+      }, pollDelay);
+    };
+    schedule();
+    const onVis = () => {
+      if (document.visibilityState !== "visible") {
+        clearTimeout(timer);
+        return;
+      }
+      const cur = detailRef.current;
+      const at = cachedAt(cur.key, cur.persist);
+      const aged = at === undefined || Date.now() - at >= 3_000;
+      if (cur.pr && hasVolatileStatus(cur.pr) && !cur.loading && aged) {
+        cur.refresh();
+      } else {
+        schedule();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [pollDelay, qp.key]);
+
   const viewer = useViewer();
   const ctx = useMemo(() => (pr ? { repo, num, baseSha: pr.baseRefOid, headSha: pr.headRefOid } : null), [repo, num, pr?.baseRefOid, pr?.headRefOid]);
-  // Until the full detail arrives, the row seen in the list gives an instant header.
-  const head: PRSummary | undefined = pr ?? summaryOf(repo, num);
   const patch = useMemo(() => (diff.data !== undefined ? parsePatch(diff.data) : null), [diff.data]);
   const totalLines = useMemo(() => patch?.reduce((n, f) => n + f.additions + f.deletions, 0) ?? 0, [patch]);
   const threads = pr?.reviewThreads ?? [];
@@ -92,6 +138,11 @@ export function PRDetail({ repo, num }: { repo: string; num: number }) {
           <button className="link" onClick={refreshAll}>
             刷新
           </button>
+          {detail.loading && pr && (
+            <span className="list-loading">
+              <span className="spinner" /> 刷新中…
+            </span>
+          )}
         </div>
       </header>
       {/* Sticky bar: the merge controls stay reachable while scrolling the diff. */}

@@ -55,7 +55,8 @@ export function MergePanel({ repo, pr, onOpenComments }: { repo: string; pr: PRD
   if (pr.isDraft) warnings.push("PR 仍是草稿");
   if (pr.checks.state === "failure") warnings.push(`${pr.checks.failure} 个检查失败`);
   if (pr.checks.state === "pending") warnings.push(`${pr.checks.pending} 个检查还在运行`);
-  if (pr.mergeable === "CONFLICTING") warnings.push("存在合并冲突");
+  if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") warnings.push("存在合并冲突");
+  if (pr.mergeable === "UNKNOWN") warnings.push("正在计算合并冲突状态");
   if (pr.mergeStateStatus && !["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(pr.mergeStateStatus)) warnings.push(`合并状态：${pr.mergeStateStatus}`);
   if (pr.reviewDecision === "CHANGES_REQUESTED") warnings.push("有 reviewer 要求修改");
   if (unresolved > 0) warnings.push(`还有 ${unresolved} 条未解决的 review 评论`);
